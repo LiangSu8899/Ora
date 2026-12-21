@@ -11,6 +11,9 @@
 #   mjshare  build the shared-scene helper once (stations/mjshare, gcc) into the scene cache dir
 #   tools    apt: tmux gcc git, EGL (libegl1 libgl1 libopengl0), libglib2.0-0 (cv2), libvulkan1 (3D view) (if missing) · uv
 #   trt      (--trt) `uv sync` envs/trtllm (TensorRT-LLM, for playground.sh --engine trt)
+#   flashrt  (--flashrt) `uv sync` envs/flashrt, then envs/flashrt/install.sh: FlashRT and FlashRT-Nexus at the pinned
+#            commits and FlashRT's kernel library for this node's GPUs, compiled here (needs the CUDA 13 toolkit: nvcc);
+#            for serving/flashrt (RTX 50 / RTX PRO 6000 Blackwell, H100 / H200, A100 / A800, Jetson AGX Thor)
 #   real     (--real) `uv sync` envs/yam-hardware (i2rt arms, RealSense, the C control stack) for the yam_real station,
 #            then a window (the terminal without a display) to pick this station's 2 CAN adapters and 3 cameras into
 #            its gitignored playground.env (YAM_CAMERA_*, YAM_CAN_*; ora/robot/devices.py). Alone it sets up only
@@ -24,6 +27,9 @@
 #   scripts/playground_setup.sh --station-only # simulation and UI with a remote model
 #   scripts/playground_setup.sh --server-only --trt # standalone TRT model and runtime
 #   scripts/playground_setup.sh --trt                  # TRT playground
+#   scripts/playground_setup.sh --server-only --flashrt  # standalone FlashRT server with the card's pair (FP8 on
+#                                                        # H100 / H200, NVFP4 on Blackwell and A100 / A800)
+#   scripts/playground_setup.sh --flashrt                # FlashRT playground
 #   scripts/playground_setup.sh --lmms                 # image evaluator and Ora SGLang
 #   scripts/playground_setup.sh --lmms --sglang --trt  # image evaluator and both Ora backends
 #   scripts/playground_setup.sh --lmms --molmoact2     # image evaluator and MolmoAct2 vLLM
@@ -37,12 +43,13 @@ ENV_FILE=${PLAYGROUND_ENV:-$ROOT/playground.env}  # storage locations and creden
 if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 MDIR=${MODELS_DIR:-$ROOT/.cache/models}
 OM=$ROOT
-TRT=0 REAL=0 VOICE=0 SGLANG=0 LMMS=0 MOLMO=0 MODELS_ONLY=0 SKIP_MODELS=0
+TRT=0 FLASHRT=0 REAL=0 VOICE=0 SGLANG=0 LMMS=0 MOLMO=0 MODELS_ONLY=0 SKIP_MODELS=0
 STATION_ONLY=0 SERVER_ONLY=0 SKIP_POLICY=0 SKIP_DRAFTER=0
 unset PRECISION
 while (($#)); do
   case $1 in
     --sglang) SGLANG=1; shift ;; --trt) TRT=1; shift ;; --real) REAL=1; shift ;; --voice) VOICE=1; shift ;;
+    --flashrt) FLASHRT=1; shift ;;
     --models-only) MODELS_ONLY=1; shift ;; --skip-models) SKIP_MODELS=1; shift ;;
     --station-only) STATION_ONLY=1; shift ;; --server-only) SERVER_ONLY=1; shift ;;
     --precision) PRECISION=$2; shift 2 ;;
@@ -142,6 +149,10 @@ trtllm() {  # the venv's own OpenMPI (the openmpi wheel, in .venv/lib) serves te
   LD_LIBRARY_PATH=$OM/envs/trtllm/.venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} uv_env envs/trtllm \
     "import tensorrt_llm; print('tensorrt_llm', tensorrt_llm.__version__)"
 }
+flashrt() {  # the environment, then the pinned FlashRT sources and the kernel library of this node's GPUs
+  uv_env envs/flashrt "import torch; print('torch', torch.__version__, 'CUDA', torch.version.cuda)"
+  bash "$OM/envs/flashrt/install.sh"
+}
 yam() { uv_env envs/yam-hardware "import i2rt, mujoco; print('i2rt ok, mujoco', mujoco.__version__)"; }
 voice() { uv_env envs/voice "import faster_whisper, kokoro; print('faster-whisper', faster_whisper.__version__, '+ kokoro')"; }
 
@@ -171,6 +182,7 @@ tools() {
   local need=() elevate=() commands=(gcc git) c
   ((EUID == 0)) || elevate=(sudo -n)
   ((LMMS)) || commands+=(tmux)
+  ((!FLASHRT)) || commands+=(g++)
   for c in "${commands[@]}"; do command -v "$c" >/dev/null || need+=("$c"); done
   local libs; libs=$(ldconfig -p)
   if ((SIM || REAL)); then
@@ -192,13 +204,17 @@ step() {  # step <name> <fn>: run in the background, log, remember the pid
 PIDS=() NAMES=() SUB=()
 (( !MOLMO || LMMS )) || fail "--molmoact2 requires --lmms"
 (( !LMMS || !(REAL || VOICE || MODELS_ONLY || STATION_ONLY || SERVER_ONLY) )) || fail "--lmms needs an evaluation backend"
-(( !STATION_ONLY || !(SERVER_ONLY || SGLANG || TRT || MODELS_ONLY) )) || fail "--station-only cannot install a local model server"
+(( !STATION_ONLY || !(SERVER_ONLY || SGLANG || TRT || FLASHRT || MODELS_ONLY) )) || fail "--station-only cannot install a local model server"
 (( !SERVER_ONLY || !(REAL || VOICE || MODELS_ONLY) )) || fail "--server-only installs a model server and its weights"
+if ((FLASHRT)) && [ -z "${PRECISION+set}" ]; then  # the card's own pair: FP8 on H100 / H200, NVFP4 on the others
+  caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null || true)
+  if [ -n "$caps" ] && ! grep -q '^9\.' <<<"$caps"; then PRECISION=mixed; fi
+fi
 if ((LMMS)); then PRECISION=${PRECISION-bf16}; fi
 PRECISION=${PRECISION-fp8}
 [[ $PRECISION =~ ^(bf16|fp8|mixed)$ ]] || fail "--precision must be bf16, fp8 or mixed"
 SIM=$(( !LMMS && !REAL && !SERVER_ONLY ))
-if ((!REAL && !TRT && !STATION_ONLY && !MOLMO)); then SGLANG=1; fi
+if ((!REAL && !TRT && !FLASHRT && !STATION_ONLY && !MOLMO)); then SGLANG=1; fi
 if ((MODELS_ONLY)); then
   (( ! SKIP_MODELS )) || fail "--models-only and --skip-models conflict"
   install_uv
@@ -213,7 +229,7 @@ if ((SIM)); then
   [ "$(git -C "$OM/$submodule" rev-parse HEAD)" = "$(git -C "$OM" rev-parse "HEAD:$submodule")" ] ||
     fail "simulation needs the pinned abc-rigor revision. Check local changes, then run git submodule update $submodule."
 fi
-if ((TRT || SGLANG)); then
+if ((TRT || SGLANG || FLASHRT)); then
   ((SKIP_MODELS)) || step models models
 fi
 if ((SGLANG)); then
@@ -227,6 +243,7 @@ if ((TRT)); then
   if [ -z "${TRT_PYTHON:-}" ]; then step trt trtllm
   elif [ ! -x "$TRT_PYTHON" ]; then fail "TRT_PYTHON=$TRT_PYTHON is not executable"; fi
 fi
+((FLASHRT)) && step flashrt flashrt
 ((REAL)) && step real yam
 ((VOICE)) && step voice voice
 rc=0

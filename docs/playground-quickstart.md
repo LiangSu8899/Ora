@@ -69,6 +69,7 @@ scripts/playground_setup.sh                           # SGLang, FP8 sources, sim
 scripts/playground_setup.sh --trt --precision mixed   # TRT, mixed weights, simulation and UI
 scripts/playground_setup.sh --station-only            # Simulation and UI for a remote model
 scripts/playground_setup.sh --server-only --trt       # TRT model host
+scripts/playground_setup.sh --flashrt                 # FlashRT playground: playground.sh --engine flashrt (serving/flashrt/README.md)
 ```
 
 Setup installs the Python environments from their lockfiles, applies the verified SGLang streaming patch, builds the shared-scene helper and fetches the assets for abc-rigor revision `254140d`. Each step logs to `logs/setup-<step>.log`. On the YAM box, run `scripts/playground_setup.sh --real` to install the hardware environment and select its CAN adapters and cameras.

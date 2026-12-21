@@ -74,6 +74,8 @@ station's.
 | TRT and sim stations | `scripts/playground_setup.sh --trt` |
 | Sim stations using a remote server | `scripts/playground_setup.sh --station-only` |
 | Model server without stations | `scripts/playground_setup.sh --server-only` |
+| FlashRT server with sim stations and UI ([`serving/flashrt`](../serving/flashrt/README.md)); launch with `--engine flashrt` | `scripts/playground_setup.sh --flashrt` |
+| FlashRT model server without stations | `scripts/playground_setup.sh --server-only --flashrt` |
 | Real YAM station using a remote server | `scripts/playground_setup.sh --real` |
 
 Add `--precision mixed` for a mixed-precision model or `--voice` for dictation and spoken replies. The sim setup checks out the pinned `abc-rigor` submodule, installs `envs/abc-sim` from its lockfile, and builds the shared-scene helper. Setup logs are under `logs/setup-<step>.log`.
