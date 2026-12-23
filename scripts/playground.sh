@@ -351,9 +351,15 @@ if [ -n "$GPUS" ] && [ "$ENGINE" = flashrt ]; then
   [ -z "$FPREC" ] || fargs+=(--precision "$FPREC"); [ -z "$FCKPT" ] || fargs+=(--checkpoint "$FCKPT")
   [ -z "$FDRAFT" ] || fargs+=(--drafter "$FDRAFT")
   ((${#SERVE_ARGS[@]} == 0)) || fargs+=(-- "${SERVE_ARGS[@]}")
+  # A long-lived tmux server may have different paths. Include defaults and keep the caller's working directory
+  # for relative paths, just as when invoking playground_setup.sh directly.
+  fenv=(env FLASHRT_ENV_LOADED=1 "MODELS_DIR=$MDIR" "FLASHRT_SOURCES=${FLASHRT_SOURCES:-$OM/.cache/flashrt}"
+        "FLASHRT_PYTHON=$FPY" "PLAYGROUND_ENV=$ENV_FILE")
+  for v in "${!FRT_@}"; do fenv+=("$v=${!v}"); done  # FlashRT switches from the caller or playground.env
   for ((i = 0; i < ${#G[@]}; i++)); do
     p=$((MPORT + i)) flog=$LOGS/$PREFIX-flashrt-$i.log; : >"$flog"
-    tmux new -d -s "$PREFIX-flashrt-$i" "cd $(q "$OM") && $(q "$OM/serving/flashrt/run.sh" --gpu "${G[$i]}" --port "$p" "${fargs[@]}") 2>&1 | tee $flog"
+    tmux new -d -s "$PREFIX-flashrt-$i" "cd $(q "$PWD") && $(q "${fenv[@]}" "$OM/serving/flashrt/run.sh" \
+      --gpu "${G[$i]}" --port "$p" "${fargs[@]}") 2>&1 | tee $(q "$flog")"
     FRTS+=("$p") MODELS+=("ws://127.0.0.1:$p")
   done
   echo "model: ${#FRTS[@]} FlashRT server(s) on GPU(s) $GPUS ($fr episodes each) -> 127.0.0.1:$MPORT..$((MPORT + ${#FRTS[@]} - 1)), cameras $PCAMS"

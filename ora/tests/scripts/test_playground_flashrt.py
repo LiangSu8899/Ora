@@ -84,3 +84,39 @@ def test_listener_after_warmup(node, tmp_path, listener, message):
     assert message in result.stdout + result.stderr
     if listener == "wildcard":
         assert (tmp_path / "stopped").read_text().strip() == "demo-flashrt-0"
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, tmp_path, custom):
+    runner = tmp_path / "serving/flashrt/run.sh"
+    runner.parent.mkdir(parents=True)
+    shutil.copy(ROOT / "serving/flashrt/run.sh", runner)
+    runner.chmod(0o755)
+    paths = {
+        "MODELS_DIR": str(tmp_path / ".cache/models"),
+        "FLASHRT_SOURCES": str(tmp_path / ".cache/flashrt"),
+        "FLASHRT_PYTHON": str(tmp_path / "envs/flashrt/.venv/bin/python"),
+        "PLAYGROUND_ENV": str(tmp_path / "playground.env"),
+    }
+    if custom:
+        paths = {key: f"custom files/{key}" for key in paths}
+        node.update(PLAYGROUND_ENV=paths["PLAYGROUND_ENV"], ASSETS="custom files")
+        config = tmp_path / paths["PLAYGROUND_ENV"]
+        config.parent.mkdir()
+        config.write_text(
+            'MODELS_DIR="$ASSETS/MODELS_DIR"\nFLASHRT_SOURCES="$ASSETS/FLASHRT_SOURCES"\n'
+            'FLASHRT_PYTHON="$ASSETS/FLASHRT_PYTHON"\nFRT_SM90_LONG=fp8\nCUDA_DEVICE_ORDER=PCI_BUS_ID\n'
+        )
+        paths["FRT_SM90_LONG"] = "fp8"
+        paths["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # the file's other settings reach the server as well
+    else:
+        del node["FLASHRT_PYTHON"]
+    python = tmp_path / paths["FLASHRT_PYTHON"]
+    python.parent.mkdir(parents=True, exist_ok=True)
+    _script(python, f'if [[ $1 == -c ]]; then exec "{sys.executable}" "$@"; fi\n' + 'env > "$HOME/actual"')
+    result = _launch(node)
+    assert result.returncode == 0, result.stderr
+    old = dict(node, ASSETS="/stale", **dict.fromkeys(paths, "/stale"))
+    subprocess.run(["bash", str(tmp_path / "command")], cwd=tmp_path.parent, env=old, check=True, timeout=10)
+    actual = dict(line.split("=", 1) for line in (tmp_path / "actual").read_text().splitlines())
+    assert {key: actual[key] for key in paths} == paths

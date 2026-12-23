@@ -99,12 +99,11 @@ def engine_arguments(
 
 def main(argv: list[str] | None = None) -> None:
     options, extra = parse_arguments(argv)
-    sources = Path(os.environ.get("FLASHRT_SOURCES") or ROOT / ".cache" / "flashrt")
+    sources = Path(os.environ.get("FLASHRT_SOURCES") or ROOT / ".cache" / "flashrt").resolve()
     if not (sources / "FlashRT" / "flash_rt").is_dir() or not (sources / "FlashRT-Nexus" / "flashrt_nexus").is_dir():
         raise SystemExit(f"serve_flashrt: FlashRT sources not found in {sources}. {SETUP}")
     engine = sources / "FlashRT-Nexus" / "examples" / "ora_robot"  # the backend behind the streaming server
     os.environ["CUDA_VISIBLE_DEVICES"] = str(options.gpu)  # before torch: one GPU per server
-    os.chdir(ROOT)
     sys.path[:0] = [str(ROOT), str(sources / "FlashRT")]
 
     import torch
@@ -138,6 +137,7 @@ def main(argv: list[str] | None = None) -> None:
         print(shlex.join(arguments))
         return
 
+    os.chdir(ROOT)  # resolve user-supplied paths in the caller's directory before entering the Ora checkout
     sys.argv = [str(engine / "serve.py"), *arguments]
     runpy.run_path(sys.argv[0], run_name="__main__")
 
