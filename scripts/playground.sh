@@ -134,8 +134,13 @@ if ((SETUP)); then
     sargs+=("--$ENGINE")
     [ -z "$PREC" ] || sargs+=(--precision "$PREC")
     if [[ $ADAPTER == abc_da && $NST == 0 ]]; then sargs+=(--server-only); fi
-    if [[ -n $CKPT || ( $ENGINE == trt && -n $TCKPT ) ]]; then sargs+=(--skip-policy); fi
-    [ -z "$DRAFT" ] || sargs+=(--skip-drafter)
+    if [[ $ENGINE == flashrt ]]; then
+      [ -z "$FCKPT" ] || sargs+=(--skip-policy)
+      [ -z "$FDRAFT" ] || sargs+=(--skip-drafter)
+    else
+      if [[ -n $CKPT || ( $ENGINE == trt && -n $TCKPT ) ]]; then sargs+=(--skip-policy); fi
+      [ -z "$DRAFT" ] || sargs+=(--skip-drafter)
+    fi
   else
     sargs+=(--station-only)
   fi

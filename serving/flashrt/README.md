@@ -61,8 +61,9 @@ scripts/playground_setup.sh --server-only --flashrt  # the model server alone
 
 This installs, each step idempotent:
 
-1. the policy and drafter the card is served with into `.cache/models`, as for the other engines: the FP8 pair on an
-   H100 / H200, the NVFP4 pair on the others (`--precision fp8|mixed` names one);
+1. each distinct default policy and drafter pair for the supported GPUs into `.cache/models`. An H100 / H200 uses
+   FP8 and the other cards use NVFP4. A node with both an H100 and an A100 gets both pairs, even if you plan to
+   launch only one GPU. Use `--precision fp8` or `--precision mixed` to install just one pair;
 2. the lockfile of `envs/flashrt` into `envs/flashrt/.venv` (PyTorch with the CUDA 13 runtime and what the `ora`
    package imports; no TensorRT-LLM, no SGLang; x86-64 and, for Thor, aarch64);
 3. `envs/flashrt/install.sh`: FlashRT and FlashRT-Nexus at the commits of `sources.env` into `.cache/flashrt`, and
@@ -138,8 +139,10 @@ From another node, forward the port over SSH and give the forwarded address to `
 | `-- ...` | | to FlashRT-Nexus `examples/ora_robot/serve.py`: `--no-speculate`, `--serial-jpeg`, `--latency-trace FILE`, `--budget-ms`, ... |
 
 Env: `FLASHRT_PYTHON` (`envs/flashrt/.venv/bin/python`), `FLASHRT_SOURCES` (`.cache/flashrt`), `MODELS_DIR`
-(`.cache/models`); `CHECKPOINT` / `DRAFTER` of `playground.env` name the other engines' BF16 sources and are not
-read. FlashRT's own switches are environment variables of the server process, e.g. the
+(`.cache/models`). FlashRT ignores the other engines' BF16 settings (`CHECKPOINT`, `DRAFTER`, `CHECKPOINT_URI`,
+`DRAFTER_URI`) and unsuffixed `policy` / `dflash2` caches. Use `--checkpoint` and `--drafter` for local quantized
+weights. Each explicit path skips its corresponding download with `playground.sh --setup`. The mixed install also
+accepts `MIXED_CHECKPOINT_URI` for the NVFP4 policy. FlashRT's own switches are environment variables, e.g. the
 prefill arithmetic on SM 9.0 / SM 8.0 (`FRT_SM90_LONG=fp8|s8|bf16`, `FRT_SM80_LONG=s8|bf16`; its
 `docs/ora_rtx_sm90.md`, `docs/ora_rtx_sm80.md`, and `docs/ora_thor_sm110.md` for Thor).
 

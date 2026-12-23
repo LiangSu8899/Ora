@@ -85,18 +85,28 @@ fetch_dir() (
   echo "$dest: done"
 )
 models() {
-  local policy=policy draft=dflash2 policy_uri=${CHECKPOINT_URI:-} name uri
-  if [[ $PRECISION == fp8 ]]; then policy=policy-fp8; draft=dflash2-fp8; fi
-  if [[ $PRECISION == mixed ]]; then policy=policy-nvfp4; draft=dflash2-nvfp4; policy_uri=${MIXED_CHECKPOINT_URI:-}; fi
-  # Keep explicitly installed local sources usable in an existing cache.
-  if ((!LMMS)) && [[ $policy == policy-fp8 && -z $policy_uri && ! -e $MDIR/$policy && ! -L $MDIR/policy && -s $MDIR/policy/model.safetensors ]]; then policy=policy; fi
-  if [[ $draft != dflash2 && -z ${DRAFTER_URI:-} && ! -e $MDIR/$draft && ! -L $MDIR/dflash2 && -s $MDIR/dflash2/model.safetensors ]]; then draft=dflash2; fi
+  local precision
+  for precision in "${precisions[@]}"; do model_pair "$precision"; done
+}
+model_pair() {
+  local policy=policy draft=dflash2 policy_uri=${CHECKPOINT_URI:-} draft_uri=${DRAFTER_URI:-} name uri
+  if [[ $1 == fp8 ]]; then policy=policy-fp8; draft=dflash2-fp8; fi
+  if [[ $1 == mixed ]]; then policy=policy-nvfp4; draft=dflash2-nvfp4; policy_uri=${MIXED_CHECKPOINT_URI:-}; fi
+  if ((FLASHRT)); then
+    # Generic sources and unsuffixed caches can be BF16. FlashRT needs pre-quantized weights.
+    [[ $1 == mixed ]] || policy_uri=""
+    draft_uri=""
+  else
+    # Keep explicitly installed local sources usable in an existing cache.
+    if ((!LMMS)) && [[ $policy == policy-fp8 && -z $policy_uri && ! -e $MDIR/$policy && ! -L $MDIR/policy && -s $MDIR/policy/model.safetensors ]]; then policy=policy; fi
+    if [[ $draft != dflash2 && -z $draft_uri && ! -e $MDIR/$draft && ! -L $MDIR/dflash2 && -s $MDIR/dflash2/model.safetensors ]]; then draft=dflash2; fi
+  fi
   local names=() hub=()
   ((SKIP_POLICY)) || names+=("$policy")
   ((SKIP_DRAFTER || LMMS)) || names+=("$draft")
   for name in "${names[@]}"; do
     uri=$policy_uri
-    [[ $name != "$draft" ]] || uri=${DRAFTER_URI:-}
+    [[ $name != "$draft" ]] || uri=$draft_uri
     if [[ -n $uri ]]; then
       if [[ $(readlink "$MDIR/$name" 2>/dev/null || true) == ".current/$name" ]]; then
         fail "$MDIR/$name points into the Hugging Face snapshot. Use a separate MODELS_DIR for local or S3 exports."
@@ -206,13 +216,20 @@ PIDS=() NAMES=() SUB=()
 (( !LMMS || !(REAL || VOICE || MODELS_ONLY || STATION_ONLY || SERVER_ONLY) )) || fail "--lmms needs an evaluation backend"
 (( !STATION_ONLY || !(SERVER_ONLY || SGLANG || TRT || FLASHRT || MODELS_ONLY) )) || fail "--station-only cannot install a local model server"
 (( !SERVER_ONLY || !(REAL || VOICE || MODELS_ONLY) )) || fail "--server-only installs a model server and its weights"
-if ((FLASHRT)) && [ -z "${PRECISION+set}" ]; then  # the card's own pair: FP8 on H100 / H200, NVFP4 on the others
-  caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null || true)
-  if [ -n "$caps" ] && ! grep -q '^9\.' <<<"$caps"; then PRECISION=mixed; fi
-fi
 if ((LMMS)); then PRECISION=${PRECISION-bf16}; fi
-PRECISION=${PRECISION-fp8}
-[[ $PRECISION =~ ^(bf16|fp8|mixed)$ ]] || fail "--precision must be bf16, fp8 or mixed"
+if ((FLASHRT)) && [[ ! -v PRECISION ]] && ((!SKIP_MODELS && !(SKIP_POLICY && SKIP_DRAFTER))); then
+  # Model downloads run alongside the Nexus checkout. Match the exact defaults in examples/ora_robot/targets.py.
+  caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader) || fail "cannot identify GPUs; give --precision fp8 or mixed"
+  precisions=()
+  if grep -qx '9\.0' <<<"$caps"; then precisions+=(fp8); fi
+  if grep -Eqx '(8|11|12)\.0' <<<"$caps"; then precisions+=(mixed); fi
+  ((${#precisions[@]})) || fail "no supported FlashRT GPUs; give --precision fp8 or mixed for an offline install"
+else
+  PRECISION=${PRECISION-fp8}
+  [[ $PRECISION =~ ^(bf16|fp8|mixed)$ ]] || fail "--precision must be bf16, fp8 or mixed"
+  if ((FLASHRT)) && [[ $PRECISION == bf16 ]]; then fail "FlashRT needs --precision fp8 or mixed"; fi
+  precisions=("$PRECISION")
+fi
 SIM=$(( !LMMS && !REAL && !SERVER_ONLY ))
 if ((!REAL && !TRT && !FLASHRT && !STATION_ONLY && !MOLMO)); then SGLANG=1; fi
 if ((MODELS_ONLY)); then

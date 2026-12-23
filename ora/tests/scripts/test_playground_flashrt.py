@@ -120,3 +120,92 @@ def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, tmp_p
     subprocess.run(["bash", str(tmp_path / "command")], cwd=tmp_path.parent, env=old, check=True, timeout=10)
     actual = dict(line.split("=", 1) for line in (tmp_path / "actual").read_text().splitlines())
     assert {key: actual[key] for key in paths} == paths
+
+
+@pytest.mark.parametrize(
+    "args, expected",
+    [
+        ([], []),
+        (["--checkpoint", "explicit"], ["--skip-policy"]),
+        (["--drafter", "explicit"], ["--skip-drafter"]),
+        (["--checkpoint", "explicit", "--drafter", "none"], ["--skip-policy", "--skip-drafter"]),
+    ],
+)
+def test_setup_skips_only_explicit_overrides(node, tmp_path, args, expected):
+    node.update(CHECKPOINT="old-policy", DRAFTER="old-drafter")
+    _script(tmp_path / "scripts/playground_setup.sh", 'echo "$@" > "$HOME/setup"')
+    result = _launch(node, "--setup", *args)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "setup").read_text().split() == ["--flashrt", "--server-only", *expected]
+
+
+def _downloads(node, *args):
+    tools = Path(node["HOME"]) / "bin"
+    _script(tools / "nvidia-smi", 'echo "$CAPS"')
+    _script(tools / "uv", 'while [[ $1 != --components ]]; do shift; done; shift; echo "download $*"')
+    result = subprocess.run(
+        ["bash", "scripts/playground_setup.sh", "--models-only", *args],
+        cwd=node["HOME"],
+        env=node,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=True,
+    )
+    return [line.split()[1:] for line in result.stdout.splitlines() if line.startswith("download ")]
+
+
+FP8 = ["policy-fp8", "dflash2-fp8"]
+NVFP4 = ["policy-nvfp4", "dflash2-nvfp4"]
+
+
+@pytest.mark.parametrize(
+    "caps, args, expected",
+    [
+        ("9.0\n9.0", [], [FP8]),
+        ("8.0", [], [NVFP4]),
+        ("11.0\n12.0", [], [NVFP4]),
+        ("8.0\n9.0\n12.0", [], [FP8, NVFP4]),
+        ("9.0\n8.0", ["--skip-policy"], [["dflash2-fp8"], ["dflash2-nvfp4"]]),
+        ("9.0\n8.0", ["--skip-drafter"], [["policy-fp8"], ["policy-nvfp4"]]),
+        ("8.6\n9.0", [], [FP8]),
+        ("8.0\n9.0", ["--precision", "mixed"], [NVFP4]),
+        ("8.0\n9.0", ["--precision", "fp8"], [FP8]),
+    ],
+)
+def test_setup_installs_distinct_pairs(node, caps, args, expected):
+    assert _downloads(dict(node, CAPS=caps), "--flashrt", *args) == expected
+
+
+@pytest.mark.parametrize("engine", ["--flashrt", "--trt", "--sglang"])
+def test_unsuffixed_cache_is_only_reused_by_other_engines(node, tmp_path, engine):
+    for name in ("policy", "dflash2"):
+        folder = tmp_path / ".cache/models" / name
+        folder.mkdir(parents=True)
+        for file in ("config.json", "model.safetensors"):
+            (folder / file).write_text("bf16")
+    assert _downloads(dict(node, CAPS="9.0"), engine) == ([FP8] if engine == "--flashrt" else [])
+
+
+def test_generic_bf16_sources_are_not_copied_to_quantized_directories(node):
+    node.update(CAPS="9.0\n8.0", CHECKPOINT_URI="/missing/bf16", DRAFTER_URI="/missing/bf16")
+    assert _downloads(node, "--flashrt") == [FP8, NVFP4]
+
+
+def test_explicit_mixed_policy_and_existing_drafter_are_reused(node, tmp_path):
+    source = tmp_path / "local nvfp4"
+    models = tmp_path / ".cache/models"
+    for path in (source, models / "dflash2-nvfp4"):
+        path.mkdir(parents=True)
+        for file in ("model.safetensors", "config.json", "draft_vocab.safetensors"):
+            (path / file).write_text("nvfp4")
+    node["MIXED_CHECKPOINT_URI"] = str(source)
+    for _ in range(2):
+        assert _downloads(node, "--flashrt", "--precision", "mixed") == []
+        assert (models / "policy-nvfp4/model.safetensors").read_text() == "nvfp4"
+
+
+def test_unsupported_cards_do_not_trigger_an_arbitrary_download(node):
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        _downloads(dict(node, CAPS="8.6"), "--flashrt")
+    assert "no supported FlashRT GPUs" in error.value.stderr
