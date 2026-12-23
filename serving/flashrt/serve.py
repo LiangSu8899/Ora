@@ -79,7 +79,7 @@ def engine_arguments(
             f"no policy in {checkpoint}: give --checkpoint DIR or install it "
             f"(scripts/playground_setup.sh --server-only --flashrt --precision {precision})"
         )
-    arguments = ["--policy", str(checkpoint.resolve()), "--host", "127.0.0.1", "--port", str(options.port)]
+    arguments = ["--policy", str(checkpoint.resolve()), "--port", str(options.port)]
     arguments += ["--embodiment-id", EMBODIMENT]
     for key, shape in zip(CAMERAS, cameras, strict=True):
         arguments += ["--camera", f"{key}={shape}"]
@@ -132,12 +132,13 @@ def main(argv: list[str] | None = None) -> None:
         )
     except ValueError as error:
         raise SystemExit(f"serve_flashrt: {error}") from error
+    # Nexus argparse uses the last value. Forward engine options without letting them change the bind address.
+    arguments += [*extra, "--host", "127.0.0.1"]
     if options.print:
-        print(shlex.join(arguments + extra))
+        print(shlex.join(arguments))
         return
 
-    # the engine's own entry, run as the script it is (it prints ORA_NATIVE_READY once it serves)
-    sys.argv = [str(engine / "serve.py"), *arguments, *extra]
+    sys.argv = [str(engine / "serve.py"), *arguments]
     runpy.run_path(sys.argv[0], run_name="__main__")
 
 

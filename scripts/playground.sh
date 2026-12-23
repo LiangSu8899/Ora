@@ -405,6 +405,13 @@ done
 ((${#TRTS[@]})) && echo "  TRT servers ready ($(($(date +%s) - t0)) s)"
 for ((i = 0; i < ${#FRTS[@]}; i++)); do
   p=${FRTS[$i]}; wait_for "$PREFIX-flashrt-$i" "$LOGS/$PREFIX-flashrt-$i.log" ORA_NATIVE_READY 900
+  # Nexus reports warmup completion before the WebSocket server binds.
+  for ((k = 0; ; k++)); do
+    tmux has-session -t "$PREFIX-flashrt-$i" 2>/dev/null || fail "flashrt-$i exited (log $LOGS/$PREFIX-flashrt-$i.log)"
+    [ -z "$(listen_addrs "$p")" ] || break
+    ((k < 120)) || fail "flashrt-$i not listening on :$p"
+    sleep 1
+  done
   check_loopback "$PREFIX-flashrt-$i" "$p"
 done
 ((${#FRTS[@]})) && echo "  FlashRT servers ready ($(($(date +%s) - t0)) s)"

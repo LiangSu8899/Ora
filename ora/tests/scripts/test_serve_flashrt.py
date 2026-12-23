@@ -1,7 +1,11 @@
 """CPU tests for the FlashRT server entry point (serving/flashrt/serve.py): no FlashRT checkout, no GPU."""
 
+import argparse
 import importlib.util
+import shlex
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -51,7 +55,6 @@ def test_preset_gives_cameras_decode_options_and_context(models, preset):
     ):
         assert _value(arguments, option) == [str(decode[key])]
     assert _value(arguments, "--max-context-tokens") == [str(PRESETS[preset]["serving"]["context"])]
-    assert _value(arguments, "--host") == ["127.0.0.1"]
 
 
 def test_card_decides_the_default_checkpoints(models):
@@ -82,6 +85,43 @@ def test_options_override_the_preset(models):
     assert _value(arguments, "--port") == ["18400"]
     assert "--drafter" not in arguments
     assert extra == ["--no-speculate", "--latency-trace", "trace.jsonl"]
+
+
+@pytest.mark.parametrize("extra", [[], ["--host", "0.0.0.0"], ["--host=::"], ["--host", "::", "--host=0.0.0.0"]])
+def test_print_and_launch_enforce_loopback(models, extra, monkeypatch, capsys):
+    library = models / "FlashRT/flash_rt/libflashrt_hybrid_sm90.so"
+    library.parent.mkdir(parents=True)
+    library.touch()
+    (models / "FlashRT-Nexus/flashrt_nexus").mkdir(parents=True)
+    engine = models / "FlashRT-Nexus/examples/ora_robot"
+    engine.mkdir(parents=True)
+    (engine / "targets.py").write_text(
+        "from types import SimpleNamespace\n"
+        "def target_for(capability): return SimpleNamespace(library='sm90', precisions=('fp8',))\n"
+    )
+    monkeypatch.chdir(models)
+    monkeypatch.setenv("FLASHRT_SOURCES", str(models))
+    monkeypatch.setenv("MODELS_DIR", str(models))
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    monkeypatch.setattr(sys, "argv", ["serve.py"])
+    cuda = SimpleNamespace(get_device_capability=lambda _: (9, 0))
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
+    monkeypatch.setitem(sys.modules, "flashrt_ora_targets", None)
+    launched = []
+    monkeypatch.setattr(serve.runpy, "run_path", lambda path, run_name: launched.extend(sys.argv[1:]))
+    args = ["--", *extra, "--no-speculate"]
+    serve.main(["--print", *args])
+    assert not launched
+    printed = shlex.split(capsys.readouterr().out)
+    serve.main(args)
+    assert printed == launched
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--host")
+    parser.add_argument("--no-speculate", action="store_true")
+    parsed, _ = parser.parse_known_args(launched)
+    assert parsed.host == "127.0.0.1"
+    assert parsed.no_speculate
 
 
 def test_missing_checkpoints_name_the_setup(tmp_path, models):

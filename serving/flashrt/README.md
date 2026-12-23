@@ -21,7 +21,7 @@ scripts/playground_setup.sh --flashrt
 scripts/playground.sh --engine flashrt --gpus 0 --stations 2 --station-gpus 0
 
 # or the model server alone (its setup: scripts/playground_setup.sh --server-only --flashrt)
-serving/flashrt/run.sh --gpu 0                # one robot, ws://127.0.0.1:18371, ready at ORA_NATIVE_READY
+serving/flashrt/run.sh --gpu 0                # one robot, ws://127.0.0.1:18371
 serving/flashrt/run.sh --gpu 0 --robots 3     # three robots on the card
 ```
 
@@ -114,7 +114,9 @@ serving/flashrt/run.sh --gpu 0 --precision mixed     # on an H100 / H200: the NV
 
 It listens on `127.0.0.1:18371` and prints `ORA_NATIVE_READY` when the kernels are loaded, the CUDA graphs captured
 and the startup turns run: 13 s after the launch on an RTX 5090, 46 s on a Jetson AGX Thor
-([Memory and startup](#memory-and-startup)). Stations and the UI attach to it as to any running server:
+([Memory and startup](#memory-and-startup)). The socket opens just after this log line. The playground waits for
+the listener and checks its address. Standalone clients can poll `http://127.0.0.1:18371/health` for HTTP 200.
+The bind address stays on loopback even when forwarding engine options. To attach stations and the UI:
 
 ```bash
 scripts/playground.sh --model ws://127.0.0.1:18371 --preset abc-sim --stations 1 --station-gpus 0
