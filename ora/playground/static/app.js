@@ -1149,14 +1149,15 @@ function stateAction() {
 }
 setInterval(() => { const st = S()?.station; if (st?.info?.hardware_lease && !$('#settings-pop').hidden && ui.fold?.stateaction && $('#sa-table')) st.hw('hardware').then(() => $('#sa-table')?.replaceWith(stateAction()[1]), () => {}); }, 200);
 function samplingControls() {  // the model always reasons before replies
-  const s = S(), o = s.options, off = !!s.hello && !s.caps.decode, max = s.caps.actionTempMax, D = s.defaults || SAMPLING_DEFAULTS;
+  const s = S(), o = s.options, off = !!s.hello && !s.caps.decode, max = s.caps.actionTempMax, kmax = s.caps.textTopKMax, D = s.defaults || SAMPLING_DEFAULTS;
   const sampler = (label, key, min, hi, step, isInt = false) => numField(label, key, o[key], { min, max: hi, step, off, dflt: o[key] === D[key],
     title: `Preset default ${D[key]}. Applies to the very next observation the model receives (the robot loop and reasoning repeats included).`,
     set: x => { o[key] = isInt ? Math.round(x) : x; s.pushSampling?.(); }, reset: { disabled: o[key] === D[key], on: () => { o[key] = D[key]; s.pushSampling?.(); renderSettings(); } } });
   return [h('h4', {}, 'Sampling'), off ? h('p', { class: 'note err' }, 'This model server does not accept sampling overrides: the session refuses to run on its own defaults.') : null,
-    sampler('Text temperature', 'textTemperature', 0, 2, 0.05), sampler('Text top-k', 'textTopK', 1, 100, 1, true),
+    sampler('Text temperature', 'textTemperature', 0, 2, 0.05), sampler('Text top-k', 'textTopK', 1, kmax ?? 100, 1, true),
     sampler('Action temperature', 'actionTemperature', 0, max ?? 2, 0.05), sampler('Action top-k', 'actionTopK', 1, 512, 1, true),
-    max != null && o.actionTemperature > max ? h('p', { class: 'note err' }, `Action temperature is clamped to the server max ${max}.`) : null, appliedSampling(s)];
+    max != null && o.actionTemperature > max ? h('p', { class: 'note err' }, `Action temperature is clamped to the server max ${max}.`) : null,
+    kmax != null && o.textTopK > kmax ? h('p', { class: 'note err' }, `Text top-k is clamped to the server max ${kmax}.`) : null, appliedSampling(s)];
 }
 const f2 = x => (x == null ? '—' : (+x).toFixed(2));
 // What the engine applied (its debug fields, per action turn) next to what went out: the proof a change took effect.

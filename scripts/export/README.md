@@ -32,7 +32,7 @@ CUDA_VISIBLE_DEVICES=0 PYTHONPATH="$PWD" LD_LIBRARY_PATH="$PWD/envs/trtllm/.venv
 
 ## FlashRT
 
-[FlashRT](../../serving/flashrt/README.md) serves the released FP8 and NVFP4 pairs as they are on RTX 50 series and RTX PRO 6000 Blackwell (NVFP4 pair), H100 / H200 (FP8 pair, or NVFP4), A100 / A800 and Jetson AGX Thor (NVFP4 pair): no export or engine build. The setup compiles its kernel library for the node's GPU, which needs the CUDA 13 toolkit (`nvcc`).
+[FlashRT](../../serving/flashrt/README.md) serves the released FP8 and NVFP4 pairs as they are on RTX 5090 and RTX PRO 6000 Blackwell (NVFP4 pair), H100 / H200 (FP8 pair, or NVFP4), A100 / A800 and Jetson AGX Thor (NVFP4 pair): no export or engine build. The setup compiles its kernel library for the node's GPU, which needs the CUDA 13 toolkit (`nvcc`).
 
 ```bash
 scripts/playground_setup.sh --server-only --flashrt   # the card's pair, the environment, the kernel library

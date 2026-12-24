@@ -1,21 +1,42 @@
 #!/usr/bin/env bash
 # run.sh [serve.py options]: one FlashRT model server on one GPU (serve.py in this directory), in the envs/flashrt
 # environment. Needs the setup of this node: scripts/playground_setup.sh --server-only --flashrt.
+# Every TCP listener of the process is on loopback (serving/loopback.sh, as in the other engines' launchers).
 # Env: FLASHRT_PYTHON (envs/flashrt/.venv/bin/python), FLASHRT_SOURCES (.cache/flashrt), MODELS_DIR (.cache/models).
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 ENV_FILE=${PLAYGROUND_ENV:-$ROOT/playground.env}
+resolved=""
+switches() {  # the engine's switches this shell has that the playground did not send: an older tmux server's
+  local name
+  for name in "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do
+    [[ " ${FLASHRT_SWITCHES:-} " == *" $name "* ]] || unset "$name"
+  done
+}
+if [[ ${FLASHRT_ENV_LOADED:-0} == 1 ]]; then
+  # From the playground the paths and the engine's switches arrive resolved; FLASHRT_SWITCHES names the switches.
+  switches
+  # shellcheck disable=SC2086
+  resolved=$(declare -p MODELS_DIR FLASHRT_SOURCES FLASHRT_PYTHON ${FLASHRT_SWITCHES:-} 2>/dev/null || true)
+fi
 if [[ -f $ENV_FILE ]]; then
-  # From the playground the paths and FlashRT switches arrive resolved. The file is still read for its other
-  # settings, then those values are put back: here the file may expand against an older tmux server's variables.
-  resolved=""
-  if [[ ${FLASHRT_ENV_LOADED:-0} == 1 ]]; then
-    resolved=$(declare -p MODELS_DIR FLASHRT_SOURCES FLASHRT_PYTHON "${!FRT_@}" 2>/dev/null || true)
-  fi
+  # The file is still read for its other settings, then the resolved values are put back: here the file may expand
+  # against an older tmux server's variables.
   set -a +u; source "$ENV_FILE"; set +a -u
   eval "$resolved"
+  [[ ${FLASHRT_ENV_LOADED:-0} != 1 ]] || switches
 fi
 PYTHON=${FLASHRT_PYTHON:-$ROOT/envs/flashrt/.venv/bin/python}
 [ -x "$PYTHON" ] || { echo "serve_flashrt: FLASHRT_PYTHON=$PYTHON not found. Run scripts/playground_setup.sh --server-only --flashrt on this node." >&2; exit 1; }
+printing=0  # --print among the launcher's own options (before --): no server is started
+for argument in "$@"; do
+  [[ $argument != -- ]] || break
+  [[ $argument != --print ]] || printing=1
+done
+if ((!printing)); then  # a server: its listeners on loopback whatever an option says
+  # shellcheck source=/dev/null
+  source "$HERE/../loopback.sh"
+  enable_loopback
+fi
 exec env -u VIRTUAL_ENV "$PYTHON" "$HERE/serve.py" "$@"

@@ -36,6 +36,7 @@ class SessionBase extends EventTarget {
       noThink: !!h.chat_reasoning_override, prefill: !!h.assistant_prefill, decode: !!h.decode_options_override,
       jpeg: !!h.jpeg_observations, turnOverride: !!h.action_turn_override, proprio: !!h.proprioception_options,
       videoSampling: !!h.chat_video_sampling, chunks: !!h.chat_attachment_chunks, actionTempMax: h.action_temperature_max ?? null,
+      textTopKMax: h.text_top_k_max ?? null,
     };
   }
   // Execution time of one chunk on the robot before the next observation (replan_stride rows at 30 Hz).
@@ -154,10 +155,11 @@ export class ModelSession extends SessionBase {
   }
   autoAdvance(enabled) { if (this.handshook) this.send('set_auto_advance', { enabled }); }
   // Sampling rides on EVERY observation / sensor-free chat, all four values (the UI's current ones; playground defaults
-  // 0.1/10/0.6/25), so the engine never falls back to its own --sampling. Action T is clamped to action_temperature_max.
+  // 0.1/10/0.6/25), so the engine never falls back to its own --sampling. Action T is clamped to action_temperature_max
+  // and text top-k to text_top_k_max: the server's limits apply to what is sent, also to values chosen before its hello.
   decodeValues() {
-    const o = this.options, m = this.caps.actionTempMax;
-    return { text_temperature: +o.textTemperature, text_top_k: Math.round(o.textTopK), action_temperature: m != null ? Math.min(+o.actionTemperature, m) : +o.actionTemperature, action_top_k: Math.round(o.actionTopK) };
+    const o = this.options, m = this.caps.actionTempMax, k = this.caps.textTopKMax;
+    return { text_temperature: +o.textTemperature, text_top_k: k != null ? Math.min(Math.round(o.textTopK), k) : Math.round(o.textTopK), action_temperature: m != null ? Math.min(+o.actionTemperature, m) : +o.actionTemperature, action_top_k: Math.round(o.actionTopK) };
   }
   decodeFields(textOnly = false) {
     const v = this.decodeValues(), out = { text_temperature: new F64(v.text_temperature), text_top_k: v.text_top_k };

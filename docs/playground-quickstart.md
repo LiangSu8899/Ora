@@ -20,7 +20,7 @@ Real robot (the `real` preset), on the YAM box, with a model server at `ws://127
 scripts/playground.sh --setup --preset real --station-adapter yam_real --model ws://127.0.0.1:18371
 ```
 
-Select `--engine sglang` or `--engine trt` and `--precision bf16`, `fp8` or `mixed`. Mixed precision requires Blackwell GPUs.
+Select `--engine sglang` or `--engine trt` and `--precision bf16`, `fp8` or `mixed`. Mixed precision requires Blackwell GPUs. `--engine flashrt` serves the released `fp8` and `mixed` pairs, on the cards of [serving/flashrt](../serving/flashrt/README.md#cards-and-checkpoints).
 
 | Preset | Use | Cameras | Frames | Clock | Text T / k | Action T / k |
 |---|---|---|---|---|---|---|

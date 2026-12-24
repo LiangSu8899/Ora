@@ -28,8 +28,11 @@
 #   scripts/playground_setup.sh --server-only --trt # standalone TRT model and runtime
 #   scripts/playground_setup.sh --trt                  # TRT playground
 #   scripts/playground_setup.sh --server-only --flashrt  # standalone FlashRT server with the card's pair (FP8 on
-#                                                        # H100 / H200, NVFP4 on Blackwell and A100 / A800)
+#                                                        # H100 / H200; NVFP4 on RTX 5090 / RTX PRO 6000 Blackwell,
+#                                                        # Jetson AGX Thor and A100 / A800)
 #   scripts/playground_setup.sh --flashrt                # FlashRT playground
+#   scripts/playground_setup.sh --server-only --flashrt --given-policy DIR  # FlashRT with the policy in DIR: no policy
+#                                                        # download, the drafter of that policy's pair
 #   scripts/playground_setup.sh --lmms                 # image evaluator and Ora SGLang
 #   scripts/playground_setup.sh --lmms --sglang --trt  # image evaluator and both Ora backends
 #   scripts/playground_setup.sh --lmms --molmoact2     # image evaluator and MolmoAct2 vLLM
@@ -44,7 +47,7 @@ if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 MDIR=${MODELS_DIR:-$ROOT/.cache/models}
 OM=$ROOT
 TRT=0 FLASHRT=0 REAL=0 VOICE=0 SGLANG=0 LMMS=0 MOLMO=0 MODELS_ONLY=0 SKIP_MODELS=0
-STATION_ONLY=0 SERVER_ONLY=0 SKIP_POLICY=0 SKIP_DRAFTER=0
+STATION_ONLY=0 SERVER_ONLY=0 SKIP_POLICY=0 SKIP_DRAFTER=0 GIVEN_POLICY=""
 unset PRECISION
 while (($#)); do
   case $1 in
@@ -54,6 +57,7 @@ while (($#)); do
     --station-only) STATION_ONLY=1; shift ;; --server-only) SERVER_ONLY=1; shift ;;
     --precision) PRECISION=$2; shift 2 ;;
     --skip-policy) SKIP_POLICY=1; shift ;; --skip-drafter) SKIP_DRAFTER=1; shift ;;
+    --given-policy) GIVEN_POLICY=$2 SKIP_POLICY=1; shift 2 ;;  # --flashrt: the server's policy (playground.sh --checkpoint)
     --lmms) LMMS=1; shift ;; --molmoact2) MOLMO=1; shift ;;
     -h | --help) sed -n '2,/^set -e/{/^set -e/!p}' "$0"; exit 0 ;; *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -88,19 +92,28 @@ models() {
   local precision
   for precision in "${precisions[@]}"; do model_pair "$precision"; done
 }
-model_pair() {
-  local policy=policy draft=dflash2 policy_uri=${CHECKPOINT_URI:-} draft_uri=${DRAFTER_URI:-} name uri
+flashrt_reads() { ((FLASHRT)) && [[ " ${FLASHRT_PRECISIONS[*]-} " == *" $1 "* ]]; }  # FlashRT serves this pair here
+flashrt_own() { flashrt_reads "$1" && [[ " ${SHARED[*]-} " != *" $1 "* ]]; }  # ... and no other engine of this run
+pair_sources() {  # pair_sources <precision>: the caller's policy, draft (directory names), policy_uri, draft_uri, own
+  policy=policy draft=dflash2 policy_uri=${CHECKPOINT_URI:-} draft_uri=${DRAFTER_URI:-} own=0
   if [[ $1 == fp8 ]]; then policy=policy-fp8; draft=dflash2-fp8; fi
   if [[ $1 == mixed ]]; then policy=policy-nvfp4; draft=dflash2-nvfp4; policy_uri=${MIXED_CHECKPOINT_URI:-}; fi
-  if ((FLASHRT)); then
-    # Generic sources and unsuffixed caches can be BF16. FlashRT needs pre-quantized weights.
+  if flashrt_own "$1"; then
+    # A pair only FlashRT reads in this run. Generic sources and the earlier combined repository can be BF16 and
+    # are the other engines'; FlashRT serves the pinned pre-quantized releases (MIXED_CHECKPOINT_URI: an NVFP4 policy).
     [[ $1 == mixed ]] || policy_uri=""
-    draft_uri=""
-  else
-    # Keep explicitly installed local sources usable in an existing cache.
+    draft_uri="" own=1
+  elif ! flashrt_reads "$1"; then
+    # Keep explicitly installed local sources usable in an existing cache. (Not for a pair FlashRT also reads:
+    # it needs the precision's own directories; the sources stay the other engine's and flashrt_pair says whether
+    # FlashRT can share what they install.)
     if ((!LMMS)) && [[ $policy == policy-fp8 && -z $policy_uri && ! -e $MDIR/$policy && ! -L $MDIR/policy && -s $MDIR/policy/model.safetensors ]]; then policy=policy; fi
     if [[ $draft != dflash2 && -z $draft_uri && ! -e $MDIR/$draft && ! -L $MDIR/dflash2 && -s $MDIR/dflash2/model.safetensors ]]; then draft=dflash2; fi
   fi
+}
+model_pair() {
+  local policy draft policy_uri draft_uri own name uri
+  pair_sources "$1"
   local names=() hub=()
   ((SKIP_POLICY)) || names+=("$policy")
   ((SKIP_DRAFTER || LMMS)) || names+=("$draft")
@@ -120,10 +133,47 @@ model_pair() {
   done
   if ((${#hub[@]})); then
     local args=(--models-dir "$MDIR" --components "${hub[@]}")
-    [ -z "${PLAYGROUND_HF_REPO:-}" ] || args+=(--repo "$PLAYGROUND_HF_REPO")
-    [ -z "${PLAYGROUND_HF_REVISION:-}" ] || args+=(--revision "$PLAYGROUND_HF_REVISION")
+    if ((!own)); then
+      [ -z "${PLAYGROUND_HF_REPO:-}" ] || args+=(--repo "$PLAYGROUND_HF_REPO")
+      [ -z "${PLAYGROUND_HF_REVISION:-}" ] || args+=(--revision "$PLAYGROUND_HF_REVISION")
+    fi
     env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --no-config --script "$ROOT/scripts/playground_models.py" "${args[@]}"
   fi
+  if flashrt_reads "$1"; then flashrt_pair "$1" installed; fi
+}
+env_file_note() {  # playground.env is read after the command line: a MODELS_DIR given there wins
+  if [[ -f $ENV_FILE ]] && grep -Eq '^[[:space:]]*(export[[:space:]]+)?MODELS_DIR=' "$ENV_FILE"; then
+    echo " MODELS_DIR is set in $ENV_FILE, which is read last: change it there, or name another file with PLAYGROUND_ENV."
+  fi
+}
+own_directory() {  # how FlashRT's pair gets a models directory of its own, on this node
+  echo "Install FlashRT's pair into a directory of its own: MODELS_DIR=<directory> scripts/playground_setup.sh.$(env_file_note)"
+}
+flashrt_pair() {  # flashrt_pair <fp8|mixed> <existing|installed>: the directories FlashRT's launcher reads
+  # FlashRT serves pre-quantized pairs and does not quantize when it loads; the other engines also keep BF16 weights
+  # under these names (CHECKPOINT_URI / DRAFTER_URI installs, the earlier combined repository).
+  local policy draft policy_uri draft_uri own check=() kept=() item dir uri rc=0 what="$MDIR does not hold"
+  pair_sources "$1"
+  ((SKIP_POLICY)) || check+=("policy=$MDIR/$policy")
+  ((SKIP_DRAFTER)) || check+=("drafter=$MDIR/$draft")
+  if [[ $2 == existing ]]; then  # before anything is installed: what the install will leave in these directories
+    for item in ${check[@]+"${check[@]}"}; do
+      dir=${item#*=} uri=$policy_uri
+      [[ ${item%%=*} == policy ]] || uri=$draft_uri
+      if [[ -n $uri && ! -f $dir/.complete ]]; then
+        # the other engine's source fills (or completes) this directory: a local one can be read before it is copied
+        [[ $uri == s3://* || ! -d $uri ]] || { kept+=("${item%%=*}=$uri"); what="The other engine's source is not"; }
+      elif [[ -e $dir/model.safetensors ]]; then
+        kept+=("$item")  # a cache: kept as it is
+      fi
+    done
+    check=(${kept[@]+"${kept[@]}"})
+  fi
+  ((${#check[@]})) || return 0
+  env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --no-config --script "$ROOT/serving/flashrt/checkpoints.py" "$1" "${check[@]}" || rc=$?
+  ((rc)) || return 0
+  ((rc == 1)) || fail "cannot check $MDIR for FlashRT: serving/flashrt/checkpoints.py did not run (uv run: exit $rc)"
+  fail "$what the weights FlashRT serves at --precision $1 (above).$(env_file_note)"  # (the line above says what to do)
 }
 ora() { uv_env envs/abc-sim "import mujoco, abc_sim; print('mujoco', mujoco.__version__)"; }
 
@@ -159,8 +209,8 @@ trtllm() {  # the venv's own OpenMPI (the openmpi wheel, in .venv/lib) serves te
   LD_LIBRARY_PATH=$OM/envs/trtllm/.venv/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH} uv_env envs/trtllm \
     "import tensorrt_llm; print('tensorrt_llm', tensorrt_llm.__version__)"
 }
-flashrt() {  # the environment, then the pinned FlashRT sources and the kernel library of this node's GPUs
-  uv_env envs/flashrt "import torch; print('torch', torch.__version__, 'CUDA', torch.version.cuda)"
+flashrt() {  # the environment (FLASHRT_PYTHON: that one instead), then the pinned FlashRT sources and the kernel library of this node's GPUs
+  [ -n "${FLASHRT_PYTHON:-}" ] || uv_env envs/flashrt "import torch; print('torch', torch.__version__, 'CUDA', torch.version.cuda)"
   bash "$OM/envs/flashrt/install.sh"
 }
 yam() { uv_env envs/yam-hardware "import i2rt, mujoco; print('i2rt ok, mujoco', mujoco.__version__)"; }
@@ -216,7 +266,26 @@ PIDS=() NAMES=() SUB=()
 (( !LMMS || !(REAL || VOICE || MODELS_ONLY || STATION_ONLY || SERVER_ONLY) )) || fail "--lmms needs an evaluation backend"
 (( !STATION_ONLY || !(SERVER_ONLY || SGLANG || TRT || FLASHRT || MODELS_ONLY) )) || fail "--station-only cannot install a local model server"
 (( !SERVER_ONLY || !(REAL || VOICE || MODELS_ONLY) )) || fail "--server-only installs a model server and its weights"
+(( !LMMS || !FLASHRT )) || fail "--lmms and --flashrt are separate setups: the image evaluator runs on SGLang, TensorRT-LLM or vLLM, not on FlashRT"
 if ((LMMS)); then PRECISION=${PRECISION-bf16}; fi
+SHARED=()  # with --flashrt: the precisions another engine of this run installs too (their sources are that engine's)
+if [[ -n $GIVEN_POLICY ]]; then
+  # A policy the FlashRT server will be given says which pair it is. The launcher and the setup read it with the
+  # same code (serving/flashrt/checkpoints.py): --precision, when given, has to be the policy's pair; without it the
+  # pair is the policy's, not the card's default. The drafter to install is that pair's.
+  ((FLASHRT && !(SGLANG || TRT))) || fail "--given-policy names the policy of a FlashRT server: with --flashrt, and no other engine in the same setup"
+  install_uv
+  given=$(env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --no-config --script "$ROOT/serving/flashrt/checkpoints.py" pair "policy=$GIVEN_POLICY") ||
+    fail "the policy given to FlashRT is not one it serves (above)"
+  [[ ! -v PRECISION || $PRECISION == "$given" ]] ||
+    fail "the policy given to FlashRT ($GIVEN_POLICY) is the $given pair, not --precision $PRECISION"
+  env -u UV_PROJECT_ENVIRONMENT -u VIRTUAL_ENV uv run --no-config --script "$ROOT/serving/flashrt/checkpoints.py" "$given" "policy=$GIVEN_POLICY" ||
+    fail "the policy given to FlashRT cannot be served (above)"
+  if [[ $given == fp8 ]] && caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null) && ! grep -qx '9\.0' <<<"$caps"; then
+    fail "the policy given to FlashRT ($GIVEN_POLICY) is the fp8 pair, which this node's GPUs are not served with (the mixed pair)"
+  fi
+  PRECISION=$given
+fi
 if ((FLASHRT)) && [[ ! -v PRECISION ]] && ((!SKIP_MODELS && !(SKIP_POLICY && SKIP_DRAFTER))); then
   # Model downloads run alongside the Nexus checkout. Match the exact defaults in examples/ora_robot/targets.py.
   caps=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader) || fail "cannot identify GPUs; give --precision fp8 or mixed"
@@ -224,17 +293,48 @@ if ((FLASHRT)) && [[ ! -v PRECISION ]] && ((!SKIP_MODELS && !(SKIP_POLICY && SKI
   if grep -qx '9\.0' <<<"$caps"; then precisions+=(fp8); fi
   if grep -Eqx '(8|11|12)\.0' <<<"$caps"; then precisions+=(mixed); fi
   ((${#precisions[@]})) || fail "no supported FlashRT GPUs; give --precision fp8 or mixed for an offline install"
+  FLASHRT_PRECISIONS=("${precisions[@]}")
+  # next to another engine: also that engine's default pair (what it installs without --precision)
+  if ((SGLANG || TRT)); then
+    SHARED=(fp8)
+    [[ " ${precisions[*]} " == *" fp8 "* ]] || precisions=(fp8 "${precisions[@]}")
+  fi
 else
   PRECISION=${PRECISION-fp8}
   [[ $PRECISION =~ ^(bf16|fp8|mixed)$ ]] || fail "--precision must be bf16, fp8 or mixed"
   if ((FLASHRT)) && [[ $PRECISION == bf16 ]]; then fail "FlashRT needs --precision fp8 or mixed"; fi
   precisions=("$PRECISION")
+  FLASHRT_PRECISIONS=("$PRECISION")
+  if ((SGLANG || TRT)); then SHARED=("$PRECISION"); fi
 fi
 SIM=$(( !LMMS && !REAL && !SERVER_ONLY ))
 if ((!REAL && !TRT && !FLASHRT && !STATION_ONLY && !MOLMO)); then SGLANG=1; fi
+flashrt_caches() {  # what a cache already holds, in the foreground: the reason is on the terminal, nothing has started
+  local precision own=0
+  # The earlier combined repository is BF16, and a models directory holds one Hub snapshot: installing the releases
+  # replaces it. So FlashRT cannot be installed next to an engine that uses it, nor into a directory that holds it.
+  if [ -n "${PLAYGROUND_HF_REPO:-}" ] && ((SGLANG || TRT)); then
+    fail "PLAYGROUND_HF_REPO names the earlier combined repository (BF16) for the other engine of this run; FlashRT serves the pinned pre-quantized releases and cannot share its models directory. $(own_directory)"
+  fi
+  if compgen -G "$MDIR/.current/*/one_model_config.json" >/dev/null; then
+    fail "$MDIR holds the snapshot of the earlier combined repository (BF16), which installing FlashRT's releases would replace. $(own_directory)"
+  fi
+  for precision in "${FLASHRT_PRECISIONS[@]}"; do
+    flashrt_pair "$precision" existing
+    if flashrt_own "$precision"; then own=1; fi
+  done
+  if ((own)) && [ -n "${CHECKPOINT_URI:-}${DRAFTER_URI:-}${PLAYGROUND_HF_REPO:-}" ]; then
+    echo "FlashRT: CHECKPOINT_URI, DRAFTER_URI and PLAYGROUND_HF_REPO are not used for its pair (the pinned pre-quantized releases)"
+  fi
+}
+flashrt_node() {  # what the FlashRT step needs of this node, in the foreground, before anything is installed
+  [ -z "${FLASHRT_PYTHON:-}" ] || [ -x "$FLASHRT_PYTHON" ] || fail "FLASHRT_PYTHON=$FLASHRT_PYTHON is not executable"
+  bash "$OM/envs/flashrt/install.sh" --toolkit >/dev/null || exit 1
+}
 if ((MODELS_ONLY)); then
   (( ! SKIP_MODELS )) || fail "--models-only and --skip-models conflict"
   install_uv
+  ((!FLASHRT)) || flashrt_caches
   models
   exit
 fi
@@ -247,6 +347,8 @@ if ((SIM)); then
     fail "simulation needs the pinned abc-rigor revision. Check local changes, then run git submodule update $submodule."
 fi
 if ((TRT || SGLANG || FLASHRT)); then
+  ((!FLASHRT)) || flashrt_node
+  ((!FLASHRT || SKIP_MODELS)) || flashrt_caches
   ((SKIP_MODELS)) || step models models
 fi
 if ((SGLANG)); then
