@@ -136,10 +136,14 @@ export class ModelSession extends SessionBase {
     });
     const started = await next();
     if (started.type === 'error') { this.fail(`${started.code}: ${started.message}`); throw new Error(started.message); }
+    // A fresh episode reuses turn IDs. Keep the transcript, but route replies only to this episode.
+    // A resumed relay keeps the same engine socket and skips this handshake.
+    this.byTurn.clear();
     this.handshook = true; this.wireShapes = hello.max_image_tokens ? cams : hello.camera_shapes;
   }
   // The host's engine socket was gone (offline longer than its grace): same session, new engine episode, carry on.
   async rehandshake() {
+    this.settle('disconnected');  // the old engine can no longer finish its open turns
     this.handshook = false; this.inflight = this.chatPending = this.prefillPending = null;
     try { await this.handshake(this.prompt); } catch (err) { return this.fail(`reconnect: ${err.message || err}`); }
     this.addTurn({ kind: 'system', text: 'Reconnected to the model (new episode context).', done: true, t0: performance.now() });
