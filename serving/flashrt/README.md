@@ -62,7 +62,11 @@ the weights, the files of a complete checkpoint (`serving/flashrt/checkpoints.py
 incomplete copy or a missing file stop them with the reason; `--checkpoint` and `--drafter` directories are read the
 same way. The check says which release a directory is and that it is whole: the files, the size its header declares,
 every FP8 weight with its row scales. It reads the header and does not load the weights, so a checkpoint edited by
-hand beyond that is found by the engine when it loads. A cache the other engines filled stays as they need it: give FlashRT's pair a directory of its own,
+hand beyond that is found by the engine when it loads.
+
+TRT and SGLang can use a local `policy/` or `dflash2/` when the precision-specific weights are absent.
+If installing `policy-fp8/`, `dflash2-fp8/` or `dflash2-nvfp4/` would change that selection, setup stops before
+downloading any models. Give FlashRT a separate directory by setting
 `MODELS_DIR=<directory>` for `scripts/playground_setup.sh --server-only --flashrt` and for `scripts/playground.sh` /
 `run.sh`. `playground.env` is read after the command line: when it sets `MODELS_DIR`, change it there, or keep
 FlashRT's settings in a file of their own (`PLAYGROUND_ENV=<file>`).
@@ -440,6 +444,7 @@ sources directory; a second one waits for the first.
 | `token_limit: context full` | an episode kept more rows than `--context` (the suite: `token_limit`) | start the server with a larger `--context` |
 | `... holds ... weights (config.json); FlashRT serves --precision ...` | the directory holds BF16 weights or the other pair, e.g. from another engine's setup with `CHECKPOINT_URI` / `DRAFTER_URI` | install FlashRT's pair with a `MODELS_DIR` of its own (in `playground.env` when it is set there); a given directory: give one of that pair, or `--precision` |
 | `... the earlier combined repository ...` | `PLAYGROUND_HF_REPO` for another engine, or a models directory with its snapshot (BF16) | install FlashRT's pair with a `MODELS_DIR` of its own |
+| `Installing ... would make TRT or SGLang select it instead of ...` | the models directory has a local `policy/` or `dflash2/` that the other engines use while the precision's own directory is absent | install FlashRT's pair with a `MODELS_DIR` of its own and launch FlashRT with the same one |
 | `... is not a complete policy checkpoint` / `model.safetensors is incomplete` | a copy that stopped, or an export without the release's files | install or copy the checkpoint again (a copy from `MIXED_CHECKPOINT_URI` that stopped is resumed by the setup) |
 | `--lmms and --flashrt are separate setups` | the image evaluator has no FlashRT backend | set them up in two runs; evaluate on SGLang, TensorRT-LLM or vLLM |
 | `--context N: an episode needs more than ...` | the context is not larger than one reasoning turn's cap (`--context 0` is such a context, not the preset's) | a larger `--context`, or none for the preset's |

@@ -378,14 +378,32 @@ def test_setup_installs_distinct_pairs(node, caps, args, expected):
     assert _downloads(dict(node, CAPS=caps), "--flashrt", *args) == expected
 
 
-@pytest.mark.parametrize("engine", ["--flashrt", "--trt", "--sglang"])
-def test_unsuffixed_cache_is_only_reused_by_other_engines(node, tmp_path, engine):
-    for name in ("policy", "dflash2"):
-        folder = tmp_path / ".cache/models" / name
-        folder.mkdir(parents=True)
-        for file in ("config.json", "model.safetensors"):
-            (folder / file).write_text("bf16")
-    assert _downloads(dict(node, CAPS="9.0"), engine) == ([FP8] if engine == "--flashrt" else [])
+@pytest.mark.parametrize("engine", ["--trt", "--sglang"])
+def test_other_engines_keep_using_local_weights_after_flashrt_setup(node, tmp_path, engine):
+    models = tmp_path / ".cache/models"
+    write(models / "policy", "policy", None)
+    write(models / "dflash2", "drafter", None)
+    env = dict(node, CAPS="9.0")
+    assert _downloads(env, engine) == []
+    for args in (["--flashrt"], [engine, "--flashrt"]):
+        error = _refused(env, *args)
+        assert "policy-fp8" in error.stderr and "MODELS_DIR" in error.stderr
+        assert "download" not in error.stdout
+    separate = dict(env, MODELS_DIR=str(tmp_path / "flashrt models"))
+    assert _downloads(separate, "--flashrt") == [FP8]
+    assert sorted(p.name for p in models.iterdir()) == ["dflash2", "policy"]
+    assert _downloads(env, engine) == []
+
+
+@pytest.mark.parametrize("caps, suffix", [("9.0", "fp8"), ("12.0", "nvfp4"), ("9.0\n12.0", "nvfp4")])
+def test_a_drafter_conflict_stops_all_downloads(node, tmp_path, caps, suffix):
+    models = tmp_path / ".cache/models"
+    write(models / "dflash2", "drafter", None)
+    if "\n" in caps:
+        write(models / "dflash2-fp8", "drafter", "fp8")
+    error = _refused(dict(node, CAPS=caps), "--flashrt")
+    assert f"dflash2-{suffix}" in error.stderr and "MODELS_DIR" in error.stderr
+    assert "download" not in error.stdout and not list(models.glob("policy*"))
 
 
 def test_generic_bf16_sources_are_not_copied_to_quantized_directories(node):
@@ -548,13 +566,17 @@ def test_next_to_another_engine_the_sources_do_not_reach_flashrts_own_pair(node,
     assert COMPONENTS["dflash2-nvfp4"][1] in (models / "dflash2-nvfp4/config.json").read_text()
 
 
-def test_next_to_another_engine_an_unsuffixed_cache_does_not_stand_in_for_flashrts_pair(node, tmp_path):
-    for name in ("policy", "dflash2"):
-        folder = tmp_path / ".cache/models" / name
-        folder.mkdir(parents=True)
-        for file in ("config.json", "model.safetensors"):
-            (folder / file).write_text("bf16")
-    assert _downloads(dict(node, CAPS="9.0"), "--trt", "--flashrt") == [FP8]
+def test_only_new_directories_that_change_selection_conflict(node, tmp_path):
+    models = tmp_path / ".cache/models"
+    write(models / "policy", "policy", None)
+    write(models / "dflash2", "drafter", None)
+    env = dict(node, CAPS="9.0")
+    # Mixed always uses policy-nvfp4, even when a local policy exists. An explicit drafter skips its download.
+    assert _downloads(env, "--flashrt", "--precision", "mixed", "--skip-drafter") == [["policy-nvfp4"]]
+    write(models / "dflash2-fp8", "drafter", "fp8")
+    assert _downloads(env, "--flashrt", "--skip-policy") == []
+    write(models / "policy-fp8", "policy", "fp8")
+    assert _downloads(env, "--flashrt") == []
 
 
 def test_a_copy_that_stopped_is_resumed_from_its_source(node, tmp_path):

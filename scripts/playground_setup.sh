@@ -147,7 +147,13 @@ env_file_note() {  # playground.env is read after the command line: a MODELS_DIR
   fi
 }
 own_directory() {  # how FlashRT's pair gets a models directory of its own, on this node
-  echo "Install FlashRT's pair into a directory of its own: MODELS_DIR=<directory> scripts/playground_setup.sh.$(env_file_note)"
+  echo "Install FlashRT's pair into a directory of its own: MODELS_DIR=<directory> scripts/playground_setup.sh --flashrt. Use the same MODELS_DIR when launching FlashRT.$(env_file_note)"
+}
+check_flashrt_fallback() {
+  # With no path override, playground.sh prefers a precision-specific file over the unsuffixed one.
+  if [[ -f $MDIR/$1/model.safetensors && ! -f $MDIR/$2/model.safetensors ]]; then
+    fail "Installing $MDIR/$2 would make TRT or SGLang select it instead of $MDIR/$1. $(own_directory)"
+  fi
 }
 flashrt_pair() {  # flashrt_pair <fp8|mixed> <existing|installed>: the directories FlashRT's launcher reads
   # FlashRT serves pre-quantized pairs and does not quantize when it loads; the other engines also keep BF16 weights
@@ -157,6 +163,9 @@ flashrt_pair() {  # flashrt_pair <fp8|mixed> <existing|installed>: the directori
   ((SKIP_POLICY)) || check+=("policy=$MDIR/$policy")
   ((SKIP_DRAFTER)) || check+=("drafter=$MDIR/$draft")
   if [[ $2 == existing ]]; then  # before anything is installed: what the install will leave in these directories
+    # Mixed always selects policy-nvfp4, but both precisions fall back to dflash2.
+    if [[ $1 == fp8 ]] && ((!SKIP_POLICY)); then check_flashrt_fallback policy "$policy"; fi
+    ((SKIP_DRAFTER)) || check_flashrt_fallback dflash2 "$draft"
     for item in ${check[@]+"${check[@]}"}; do
       dir=${item#*=} uri=$policy_uri
       [[ ${item%%=*} == policy ]] || uri=$draft_uri
