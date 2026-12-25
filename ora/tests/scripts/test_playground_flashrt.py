@@ -219,6 +219,7 @@ def runner(node, tmp_path):
         (("/cuda compat:/lib", "PCI_BUS_ID"), "", ("/cuda compat:/lib", "PCI_BUS_ID")),
         ((None, None), "", (None, None)),
         (("", ""), "", ("", "")),
+        ((None, None), "readonly LD_LIBRARY_PATH=/compat CUDA_DEVICE_ORDER=PCI_BUS_ID\n", ("/compat", "PCI_BUS_ID")),
         (
             ("/lib", "FASTEST_FIRST"),
             'LD_LIBRARY_PATH="/compat:$LD_LIBRARY_PATH"\nCUDA_DEVICE_ORDER="$ORDER"\n',
@@ -226,7 +227,7 @@ def runner(node, tmp_path):
         ),
         ((None, None), "if [[ $ORDER == stale ]]; then LD_LIBRARY_PATH=/old CUDA_DEVICE_ORDER=old; fi\n", (None, None)),
     ],
-    ids=["exported", "unset", "empty", "resolved-once", "unset-after-reread"],
+    ids=["exported", "unset", "empty", "readonly", "resolved-once", "unset-after-reread"],
 )
 def test_tmux_uses_validated_cuda_environment(node, runner, tmp_path, shell, config, expected):
     python = tmp_path / "python"
@@ -247,6 +248,14 @@ def test_tmux_uses_validated_cuda_environment(node, runner, tmp_path, shell, con
     for phase in ("validated", "actual"):
         env = dict(line.split("=", 1) for line in (tmp_path / phase).read_text().splitlines())
         assert tuple(env.get(key) for key in names) == expected, phase
+
+
+def test_conflicting_readonly_cuda_setting_stops_validation(node, runner, tmp_path):
+    (tmp_path / "playground.env").write_text('readonly LD_LIBRARY_PATH="/compat:$LD_LIBRARY_PATH"\n')
+    result = _launch(dict(node, LD_LIBRARY_PATH="/lib"))
+    assert result.returncode != 0
+    assert "LD_LIBRARY_PATH: readonly variable" in result.stderr
+    assert not (tmp_path / "command").exists()
 
 
 def test_standalone_launcher_reads_cuda_environment(node, runner, tmp_path):

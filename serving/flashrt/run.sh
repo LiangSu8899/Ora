@@ -7,7 +7,7 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 ENV_FILE=${PLAYGROUND_ENV:-$ROOT/playground.env}
-resolved=""
+declare -A resolved=()
 switches() {  # Drop CUDA settings and engine switches the playground did not send, even after rereading the file.
   local name
   for name in LD_LIBRARY_PATH CUDA_DEVICE_ORDER "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do
@@ -17,14 +17,19 @@ switches() {  # Drop CUDA settings and engine switches the playground did not se
 if [[ ${FLASHRT_ENV_LOADED:-0} == 1 ]]; then
   # FLASHRT_SWITCHES lists the CUDA settings and engine switches resolved by the playground.
   switches
-  # shellcheck disable=SC2086
-  resolved=$(declare -p MODELS_DIR FLASHRT_SOURCES FLASHRT_PYTHON ${FLASHRT_SWITCHES:-} 2>/dev/null || true)
+  for frt_key in MODELS_DIR FLASHRT_SOURCES FLASHRT_PYTHON ${FLASHRT_SWITCHES:-}; do
+    [[ -v $frt_key ]] && resolved[$frt_key]=${!frt_key}
+  done
 fi
 if [[ -f $ENV_FILE ]]; then
   # The file is still read for its other settings, then the resolved values are put back: here the file may expand
   # against an older tmux server's variables.
   set -a +u; source "$ENV_FILE"; set +a -u
-  eval "$resolved"
+  for frt_key in "${!resolved[@]}"; do
+    # The file may have made the same value readonly. Only assign if it changed or was unset.
+    [[ -v $frt_key && ${!frt_key} == "${resolved[$frt_key]}" ]] || printf -v "$frt_key" '%s' "${resolved[$frt_key]}"
+    export "$frt_key"
+  done
   [[ ${FLASHRT_ENV_LOADED:-0} != 1 ]] || switches
 fi
 PYTHON=${FLASHRT_PYTHON:-$ROOT/envs/flashrt/.venv/bin/python}
