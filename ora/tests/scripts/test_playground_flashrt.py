@@ -220,6 +220,7 @@ def runner(node, tmp_path):
         ((None, None), "", (None, None)),
         (("", ""), "", ("", "")),
         ((None, None), "readonly LD_LIBRARY_PATH=/compat CUDA_DEVICE_ORDER=PCI_BUS_ID\n", ("/compat", "PCI_BUS_ID")),
+        ((None, None), "unset LD_LIBRARY_PATH\nreadonly LD_LIBRARY_PATH CUDA_DEVICE_ORDER\n", (None, None)),
         (
             ("/lib", "FASTEST_FIRST"),
             'LD_LIBRARY_PATH="/compat:$LD_LIBRARY_PATH"\nCUDA_DEVICE_ORDER="$ORDER"\n',
@@ -227,7 +228,7 @@ def runner(node, tmp_path):
         ),
         ((None, None), "if [[ $ORDER == stale ]]; then LD_LIBRARY_PATH=/old CUDA_DEVICE_ORDER=old; fi\n", (None, None)),
     ],
-    ids=["exported", "unset", "empty", "readonly", "resolved-once", "unset-after-reread"],
+    ids=["exported", "unset", "empty", "readonly", "readonly-unset", "resolved-once", "unset-after-reread"],
 )
 def test_tmux_uses_validated_cuda_environment(node, runner, tmp_path, shell, config, expected):
     python = tmp_path / "python"

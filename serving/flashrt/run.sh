@@ -11,7 +11,7 @@ declare -A resolved=()
 switches() {  # Drop CUDA settings and engine switches the playground did not send, even after rereading the file.
   local name
   for name in LD_LIBRARY_PATH CUDA_DEVICE_ORDER "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do
-    [[ " ${FLASHRT_SWITCHES:-} " == *" $name "* ]] || unset "$name"
+    [[ ! -v $name || " ${FLASHRT_SWITCHES:-} " == *" $name "* ]] || unset "$name"
   done
 }
 if [[ ${FLASHRT_ENV_LOADED:-0} == 1 ]]; then
