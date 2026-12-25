@@ -203,13 +203,66 @@ def test_forwarded_engine_options_reach_the_session_that_was_checked(engine, tmp
     assert command[-7:] == ["--precision", "mixed", "--", "--no-speculate", "--budget-ms=80", "--host", "0.0.0.0"]
 
 
-@pytest.mark.parametrize("custom", [False, True])
-def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, tmp_path, custom):
+@pytest.fixture
+def runner(node, tmp_path):
     runner = tmp_path / "serving/flashrt/run.sh"
     shutil.copy(ROOT / "serving/flashrt/run.sh", runner)
     runner.chmod(0o755)
     # the loopback guard the launcher turns on for a server: a stand-in (the real one compiles a library)
     (tmp_path / "serving/loopback.sh").write_text('enable_loopback() { echo on > "$HOME/guard"; }\n')
+    return runner
+
+
+@pytest.mark.parametrize(
+    "shell, config, expected",
+    [
+        (("/cuda compat:/lib", "PCI_BUS_ID"), "", ("/cuda compat:/lib", "PCI_BUS_ID")),
+        ((None, None), "", (None, None)),
+        (("", ""), "", ("", "")),
+        (
+            ("/lib", "FASTEST_FIRST"),
+            'LD_LIBRARY_PATH="/compat:$LD_LIBRARY_PATH"\nCUDA_DEVICE_ORDER="$ORDER"\n',
+            ("/compat:/lib", "PCI_BUS_ID"),
+        ),
+        ((None, None), "if [[ $ORDER == stale ]]; then LD_LIBRARY_PATH=/old CUDA_DEVICE_ORDER=old; fi\n", (None, None)),
+    ],
+    ids=["exported", "unset", "empty", "resolved-once", "unset-after-reread"],
+)
+def test_tmux_uses_validated_cuda_environment(node, runner, tmp_path, shell, config, expected):
+    python = tmp_path / "python"
+    _script(
+        python,
+        f'if [[ $1 == -c ]]; then exec "{sys.executable}" "$@"; fi\n'
+        'if [[ $2 == --print ]]; then env > "$HOME/validated"; else env > "$HOME/actual"; fi',
+    )
+    node.update(FLASHRT_PYTHON=str(python), ORDER="PCI_BUS_ID")
+    names = ("LD_LIBRARY_PATH", "CUDA_DEVICE_ORDER")
+    node.update({key: value for key, value in zip(names, shell) if value is not None})
+    if config:
+        (tmp_path / "playground.env").write_text(config)
+    result = _launch(node)
+    assert result.returncode == 0, result.stderr
+    old = dict(node, LD_LIBRARY_PATH="/stale", CUDA_DEVICE_ORDER="stale", ORDER="stale")
+    subprocess.run(["bash", str(tmp_path / "command")], cwd=tmp_path.parent, env=old, check=True, timeout=10)
+    for phase in ("validated", "actual"):
+        env = dict(line.split("=", 1) for line in (tmp_path / phase).read_text().splitlines())
+        assert tuple(env.get(key) for key in names) == expected, phase
+
+
+def test_standalone_launcher_reads_cuda_environment(node, runner, tmp_path):
+    python = tmp_path / "python"
+    _script(python, 'echo "$LD_LIBRARY_PATH $CUDA_DEVICE_ORDER"')
+    (tmp_path / "playground.env").write_text(
+        'LD_LIBRARY_PATH="/compat:$LD_LIBRARY_PATH"\nCUDA_DEVICE_ORDER=PCI_BUS_ID\n'
+    )
+    env = dict(node, FLASHRT_PYTHON=str(python), LD_LIBRARY_PATH="/lib")
+    result = subprocess.run([runner, "--print"], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "/compat:/lib PCI_BUS_ID"
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, runner, tmp_path, custom):
     paths = {
         "MODELS_DIR": str(tmp_path / ".cache/models"),
         "FLASHRT_SOURCES": str(tmp_path / ".cache/flashrt"),
@@ -226,7 +279,7 @@ def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, tmp_p
             'FLASHRT_PYTHON="$ASSETS/FLASHRT_PYTHON"\nFRT_SM90_LONG=fp8\nCUDA_DEVICE_ORDER=PCI_BUS_ID\n'
         )
         paths["FRT_SM90_LONG"] = "fp8"
-        paths["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"  # the file's other settings reach the server as well
+        paths["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"
     else:
         del node["FLASHRT_PYTHON"]
     python = tmp_path / paths["FLASHRT_PYTHON"]
@@ -264,11 +317,7 @@ def test_tmux_uses_current_paths_even_when_the_server_has_old_values(node, tmp_p
         (["--checkpoint", "weights --print copy"], True),
     ],
 )
-def test_only_the_launchers_own_print_leaves_the_loopback_guard_off(node, tmp_path, args, guarded):
-    runner = tmp_path / "serving/flashrt/run.sh"
-    shutil.copy(ROOT / "serving/flashrt/run.sh", runner)
-    runner.chmod(0o755)
-    (tmp_path / "serving/loopback.sh").write_text('enable_loopback() { echo on > "$HOME/guard"; }\n')
+def test_only_the_launchers_own_print_leaves_the_loopback_guard_off(node, runner, tmp_path, args, guarded):
     python = tmp_path / "python"
     _script(python, 'printf "%s\\n" "${@:2}" > "$HOME/asked"')
     env = dict(node, FLASHRT_PYTHON=str(python))

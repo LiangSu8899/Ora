@@ -246,10 +246,10 @@ if [ -n "$GPUS" ] && [ "$ENGINE" = flashrt ]; then
   fargs=(--preset "$PRESET" --cameras "$PCAMS" --context "$CTX" --robots "$fr")
   [ -z "$FPREC" ] || fargs+=(--precision "$FPREC"); [ -z "$FCKPT" ] || fargs+=(--checkpoint "$FCKPT")
   [ -z "$FDRAFT" ] || fargs+=(--drafter "$FDRAFT")
-  # A long-lived tmux server may have different paths and engine switches. The session gets this launch's: the
-  # paths with their defaults, the switches the caller or playground.env has (run.sh drops any other the server
-  # still holds), and the caller's working directory for relative paths, as with playground_setup.sh.
+  # A long-lived tmux server may have different paths, CUDA settings and engine switches. Pass the resolved
+  # values (including explicit empty strings). run.sh drops any stale settings absent from this launch.
   switches=()
+  for v in LD_LIBRARY_PATH CUDA_DEVICE_ORDER; do [[ -v $v ]] && switches+=("$v"); done
   for v in "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do switches+=("$v"); done
   fenv=(env FLASHRT_ENV_LOADED=1 "MODELS_DIR=$MDIR" "FLASHRT_SOURCES=${FLASHRT_SOURCES:-$OM/.cache/flashrt}"
         "FLASHRT_PYTHON=$FPY" "PLAYGROUND_ENV=$ENV_FILE" "FLASHRT_SWITCHES=${switches[*]-}")

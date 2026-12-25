@@ -8,14 +8,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(cd "$HERE/../.." && pwd)
 ENV_FILE=${PLAYGROUND_ENV:-$ROOT/playground.env}
 resolved=""
-switches() {  # the engine's switches this shell has that the playground did not send: an older tmux server's
+switches() {  # Drop CUDA settings and engine switches the playground did not send, even after rereading the file.
   local name
-  for name in "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do
+  for name in LD_LIBRARY_PATH CUDA_DEVICE_ORDER "${!FRT_@}" "${!FLASHRT_HYBRID_@}" "${!FLASHRT_THOR_@}" "${!FVK_@}"; do
     [[ " ${FLASHRT_SWITCHES:-} " == *" $name "* ]] || unset "$name"
   done
 }
 if [[ ${FLASHRT_ENV_LOADED:-0} == 1 ]]; then
-  # From the playground the paths and the engine's switches arrive resolved; FLASHRT_SWITCHES names the switches.
+  # FLASHRT_SWITCHES lists the CUDA settings and engine switches resolved by the playground.
   switches
   # shellcheck disable=SC2086
   resolved=$(declare -p MODELS_DIR FLASHRT_SOURCES FLASHRT_PYTHON ${FLASHRT_SWITCHES:-} 2>/dev/null || true)
